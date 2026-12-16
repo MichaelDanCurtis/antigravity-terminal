@@ -164,6 +164,32 @@ pub fn tool_definitions() -> Vec<Value> {
                 "required": ["sessionId"]
             }
         }),
+        json!({
+            "name": "terminal_suggest",
+            "title": "Suggest Command in Terminal",
+            "description": "Stage a suggested command banner inside the shared terminal pane so the user can click Run, Insert (edit before running), or Dismiss. Ideal when answering a [Terminal /btw] question.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "Shell command to suggest." },
+                    "explanation": { "type": "string", "description": "Short 1-line explanation shown next to the command." },
+                    "sessionId": { "type": "string", "description": "Target session ID (defaults to active session)." }
+                },
+                "required": ["command"]
+            }
+        }),
+        json!({
+            "name": "terminal_notes",
+            "title": "Read Terminal Selection Notes",
+            "description": "Read user-saved # comments and terminal selection excerpts persisted to the terminal notes Markdown log.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string", "description": "Optional session ID filter." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Max recent notes to return (default 25)." }
+                }
+            }
+        }),
         // --- App-only tools (hidden from model) ---
         json!({
             "name": "app_bootstrap",
@@ -267,6 +293,74 @@ pub fn tool_definitions() -> Vec<Value> {
                     "sessionId": { "type": "string" },
                     "mode": { "type": "string", "enum": ["shared", "user_only"] },
                     "privacyBlindfold": { "type": "boolean" }
+                },
+                "required": ["sessionId"]
+            },
+            "_meta": app_only
+        }),
+        json!({
+            "name": "app_add_note",
+            "title": "Save Terminal Selection Comment",
+            "description": "App-only tool saving a # comment and terminal selection excerpt to the notes log.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "selection": { "type": "string" },
+                    "comment": { "type": "string" }
+                },
+                "required": ["sessionId", "comment"]
+            },
+            "_meta": app_only
+        }),
+        json!({
+            "name": "app_get_notes",
+            "title": "Get Terminal Notes",
+            "description": "App-only tool listing saved selection # notes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                }
+            },
+            "_meta": app_only
+        }),
+        json!({
+            "name": "app_search_history",
+            "title": "Search Local Shell History",
+            "description": "App-only zero-token fuzzy/substring search over local shell history and session commands.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                }
+            },
+            "_meta": app_only
+        }),
+        json!({
+            "name": "app_accept_suggestion",
+            "title": "Accept Suggested Command",
+            "description": "App-only tool accepting a staged command suggestion to execute or insert at the prompt.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "execute": { "type": "boolean" }
+                },
+                "required": ["sessionId", "execute"]
+            },
+            "_meta": app_only
+        }),
+        json!({
+            "name": "app_dismiss_suggestion",
+            "title": "Dismiss Suggested Command",
+            "description": "App-only tool dismissing a staged command suggestion.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" }
                 },
                 "required": ["sessionId"]
             },

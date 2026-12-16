@@ -12,6 +12,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Notify, RwLock};
 use tracing::{debug, warn};
+use uuid::Uuid;
 use vt100::Parser as VtParser;
 
 const MAX_RING_BYTES: usize = 512 * 1024;
@@ -36,6 +37,16 @@ pub enum SessionStatus {
     Exited { code: Option<i32> },
 }
 
+/// A pending command suggested by the agent for one-click user approval in the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingSuggestion {
+    pub id: String,
+    pub session_id: String,
+    pub command: String,
+    pub explanation: String,
+}
+
 /// Serializable metadata describing a terminal session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,7 +60,9 @@ pub struct SessionSummary {
     pub status: SessionStatus,
     pub control_mode: ControlMode,
     pub echo_disabled: bool,
+    pub echo_just_resumed: bool,
     pub privacy_blindfold: bool,
+    pub pending_suggestion: Option<PendingSuggestion>,
     pub total_bytes: u64,
 }
 
@@ -131,7 +144,11 @@ struct PtySession {
     status: SessionStatus,
     control_mode: ControlMode,
     echo_disabled: bool,
+    echo_just_resumed: bool,
     privacy_blindfold: bool,
+    blindfold_marker_written: bool,
+    blindfold_end_offset: u64,
+    pending_suggestion: Option<PendingSuggestion>,
     last_activity_ms: u64,
     notify: Arc<Notify>,
 }
@@ -148,7 +165,9 @@ impl PtySession {
             status: self.status.clone(),
             control_mode: self.control_mode.clone(),
             echo_disabled: self.echo_disabled,
+            echo_just_resumed: self.echo_just_resumed,
             privacy_blindfold: self.privacy_blindfold,
+            pending_suggestion: self.pending_suggestion.clone(),
             total_bytes: self.total_bytes,
         }
     }
@@ -161,8 +180,44 @@ impl PtySession {
             self.raw_ring.push_back(b);
         }
         self.total_bytes = self.total_bytes.saturating_add(bytes.len() as u64);
-        self.vt.process(bytes);
+        if self.privacy_blindfold {
+            // True Blindfold: never feed blindfolded bytes into the agent's vt100 buffer.
+            self.blindfold_end_offset = self.total_bytes;
+            if !self.blindfold_marker_written {
+                self.vt
+                    .process(b"\r\n[... output hidden during privacy blindfold ...]\r\n");
+                self.blindfold_marker_written = true;
+            }
+        } else {
+            self.vt.process(bytes);
+        }
         self.last_activity_ms = now_ms();
+    }
+
+    /// Refreshes `echo_disabled` from the slave PTY `termios` and returns `true` if changed.
+    fn refresh_echo_state(&mut self) -> bool {
+        if matches!(self.status, SessionStatus::Exited { .. }) {
+            return false;
+        }
+        let new_echo = detect_echo_disabled(self.slave_path.as_deref());
+        if new_echo == self.echo_disabled {
+            return false;
+        }
+        self.echo_disabled = new_echo;
+        if new_echo {
+            self.echo_just_resumed = false;
+            if matches!(self.control_mode, ControlMode::Shared) {
+                self.control_mode = ControlMode::AwaitingUser {
+                    reason: "Password or secret input detected (ECHO off)".to_string(),
+                };
+            }
+        } else if matches!(self.control_mode, ControlMode::AwaitingUser { .. }) {
+            self.echo_just_resumed = true;
+            self.control_mode = ControlMode::AwaitingUser {
+                reason: "Input received — click 'Done — Resume Agent' when ready".to_string(),
+            };
+        }
+        true
     }
 
     fn slice_since(&self, after_offset: u64) -> (u64, Vec<u8>) {
@@ -240,9 +295,7 @@ impl PtyManager {
         for id in order {
             if let Some(arc) = sessions.get(&id) {
                 if let Ok(mut guard) = arc.lock() {
-                    if !matches!(guard.status, SessionStatus::Exited { .. }) {
-                        guard.echo_disabled = detect_echo_disabled(guard.slave_path.as_deref());
-                    }
+                    guard.refresh_echo_state();
                     out.push(guard.summary());
                 }
             }
@@ -347,7 +400,11 @@ impl PtyManager {
             status: SessionStatus::Running,
             control_mode: ControlMode::Shared,
             echo_disabled: false,
+            echo_just_resumed: false,
             privacy_blindfold: false,
+            blindfold_marker_written: false,
+            blindfold_end_offset: 0,
+            pending_suggestion: None,
             last_activity_ms: now_ms(),
             notify: Arc::clone(&notify),
         };
@@ -393,15 +450,7 @@ impl PtyManager {
                                     break;
                                 };
                                 guard.append_output(chunk);
-                                let new_echo = detect_echo_disabled(guard.slave_path.as_deref());
-                                if new_echo != guard.echo_disabled {
-                                    guard.echo_disabled = new_echo;
-                                    if new_echo && matches!(guard.control_mode, ControlMode::Shared) {
-                                        guard.control_mode = ControlMode::AwaitingUser {
-                                            reason: "Password or secret input detected (ECHO off)"
-                                                .to_string(),
-                                        };
-                                    }
+                                if guard.refresh_echo_state() {
                                     state_changed = Some(guard.summary());
                                 }
                                 guard.total_bytes
@@ -455,9 +504,7 @@ impl PtyManager {
             guard.writer.write_all(bytes)?;
             guard.writer.flush()?;
             guard.last_activity_ms = now_ms();
-            let new_echo = detect_echo_disabled(guard.slave_path.as_deref());
-            if new_echo != guard.echo_disabled {
-                guard.echo_disabled = new_echo;
+            if guard.refresh_echo_state() {
                 Some(guard.summary())
             } else {
                 None
@@ -584,9 +631,7 @@ impl PtyManager {
     pub async fn read_screen(&self, session_id: &str) -> Result<ReadScreenResult> {
         let arc = self.get_session_arc(session_id).await?;
         let mut guard = arc.lock().map_err(|_| anyhow!("session lock poisoned"))?;
-        if !matches!(guard.status, SessionStatus::Exited { .. }) {
-            guard.echo_disabled = detect_echo_disabled(guard.slave_path.as_deref());
-        }
+        guard.refresh_echo_state();
         let summary = guard.summary();
         if guard.privacy_blindfold {
             return Ok(ReadScreenResult {
@@ -635,11 +680,12 @@ impl PtyManager {
             let mut state_event: Option<SessionSummary> = None;
             let decision = {
                 let mut guard = arc.lock().map_err(|_| anyhow!("session lock poisoned"))?;
-                let echo_off = detect_echo_disabled(guard.slave_path.as_deref());
-                if echo_off != guard.echo_disabled {
-                    guard.echo_disabled = echo_off;
+                let prev_echo = guard.echo_disabled;
+                if guard.refresh_echo_state() {
                     state_event = Some(guard.summary());
                 }
+                let echo_off = guard.echo_disabled;
+                let _ = prev_echo;
 
                 if guard.total_bytes > last_seen_bytes {
                     last_seen_bytes = guard.total_bytes;
@@ -651,7 +697,8 @@ impl PtyManager {
                 } else {
                     guard.visible_screen()
                 };
-                let (_, raw_delta) = guard.slice_since(start_offset);
+                let safe_start = start_offset.max(guard.blindfold_end_offset);
+                let (_, raw_delta) = guard.slice_since(safe_start);
                 let delta_text = if guard.privacy_blindfold {
                     "[REDACTED]".to_string()
                 } else {
@@ -774,14 +821,99 @@ impl PtyManager {
             let mut guard = arc.lock().map_err(|_| anyhow!("session lock poisoned"))?;
             if let Some(m) = mode {
                 match m {
-                    "shared" => guard.control_mode = ControlMode::Shared,
-                    "user_only" => guard.control_mode = ControlMode::UserOnly,
+                    "shared" => {
+                        guard.control_mode = ControlMode::Shared;
+                        guard.echo_just_resumed = false;
+                    }
+                    "user_only" => {
+                        guard.control_mode = ControlMode::UserOnly;
+                        guard.echo_just_resumed = false;
+                    }
                     other => bail!("unsupported control mode: {other}"),
                 }
             }
             if let Some(blindfold) = privacy_blindfold {
-                guard.privacy_blindfold = blindfold;
+                if blindfold != guard.privacy_blindfold {
+                    guard.privacy_blindfold = blindfold;
+                    guard.blindfold_marker_written = false;
+                    guard.blindfold_end_offset = guard.total_bytes;
+                }
             }
+            guard.summary()
+        };
+        let _ = self.inner.broadcast_tx.send(ServerEvent::StateChanged {
+            session: summary.clone(),
+        });
+        Ok(summary)
+    }
+
+    /// Stages a suggested command banner on the session for user Run/Insert/Dismiss approval.
+    pub async fn suggest_command(
+        &self,
+        session_id: &str,
+        command: &str,
+        explanation: Option<&str>,
+    ) -> Result<SessionSummary> {
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            bail!("command cannot be empty");
+        }
+        let arc = self.get_session_arc(session_id).await?;
+        let summary = {
+            let mut guard = arc.lock().map_err(|_| anyhow!("session lock poisoned"))?;
+            guard.pending_suggestion = Some(PendingSuggestion {
+                id: Uuid::new_v4().simple().to_string()[..10].to_string(),
+                session_id: session_id.to_string(),
+                command: trimmed.to_string(),
+                explanation: explanation.unwrap_or("").trim().to_string(),
+            });
+            guard.summary()
+        };
+        *self.inner.active_session_id.write().await = Some(session_id.to_string());
+        let _ = self.inner.broadcast_tx.send(ServerEvent::StateChanged {
+            session: summary.clone(),
+        });
+        Ok(summary)
+    }
+
+    /// Accepts the pending suggestion, clearing it and optionally executing (`\r`) or inserting.
+    pub async fn accept_suggestion(
+        &self,
+        session_id: &str,
+        execute: bool,
+    ) -> Result<(SessionSummary, Option<String>)> {
+        let arc = self.get_session_arc(session_id).await?;
+        let suggestion = {
+            let mut guard = arc.lock().map_err(|_| anyhow!("session lock poisoned"))?;
+            guard.pending_suggestion.take()
+        };
+        let Some(sugg) = suggestion else {
+            let guard = arc.lock().map_err(|_| anyhow!("session lock poisoned"))?;
+            return Ok((guard.summary(), None));
+        };
+
+        let mut payload = sugg.command.as_bytes().to_vec();
+        if execute && !payload.ends_with(b"\r") && !payload.ends_with(b"\n") {
+            payload.push(b'\r');
+        }
+        self.write_user_bytes(session_id, &payload).await?;
+
+        let summary = {
+            let guard = arc.lock().map_err(|_| anyhow!("session lock poisoned"))?;
+            guard.summary()
+        };
+        let _ = self.inner.broadcast_tx.send(ServerEvent::StateChanged {
+            session: summary.clone(),
+        });
+        Ok((summary, Some(sugg.command)))
+    }
+
+    /// Clears any pending suggested command without sending bytes to the PTY.
+    pub async fn dismiss_suggestion(&self, session_id: &str) -> Result<SessionSummary> {
+        let arc = self.get_session_arc(session_id).await?;
+        let summary = {
+            let mut guard = arc.lock().map_err(|_| anyhow!("session lock poisoned"))?;
+            guard.pending_suggestion = None;
             guard.summary()
         };
         let _ = self.inner.broadcast_tx.send(ServerEvent::StateChanged {
@@ -980,11 +1112,13 @@ fn resolve_cwd(requested: Option<&str>) -> String {
             return p.to_string_lossy().into_owned();
         }
     }
+    if let Ok(home) = std::env::var("HOME") {
+        if Path::new(&home).is_dir() {
+            return home;
+        }
+    }
     if let Ok(cur) = std::env::current_dir() {
         return cur.to_string_lossy().into_owned();
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return home;
     }
     "/".to_string()
 }

@@ -5,6 +5,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
+use crate::history::HistoryStore;
+use crate::notes::NotesStore;
 use crate::protocol::{
     load_ui_html, resource_ui_meta, tool_definitions, APP_URI, SERVER_NAME, SERVER_VERSION,
     SUPPORTED_PROTOCOLS,
@@ -13,7 +15,12 @@ use crate::pty_manager::{CreateSessionOpts, PtyManager};
 use crate::ws_server::WsServerHandle;
 
 /// Runs the newline-delimited JSON-RPC 2.0 MCP server over stdio until stdin reaches EOF.
-pub async fn run_stdio(pty: PtyManager, ws: Option<WsServerHandle>) -> anyhow::Result<()> {
+pub async fn run_stdio(
+    pty: PtyManager,
+    ws: Option<WsServerHandle>,
+    notes: NotesStore,
+    history: HistoryStore,
+) -> anyhow::Result<()> {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
 
     let writer_task = tokio::spawn(async move {
@@ -49,9 +56,14 @@ pub async fn run_stdio(pty: PtyManager, ws: Option<WsServerHandle>) -> anyhow::R
 
         let pty_clone = pty.clone();
         let ws_clone = ws.clone();
+        let notes_clone = notes.clone();
+        let history_clone = history.clone();
         let tx_clone = out_tx.clone();
         tokio::spawn(async move {
-            if let Some(resp) = handle_request(req, &pty_clone, ws_clone.as_ref()).await {
+            if let Some(resp) =
+                handle_request(req, &pty_clone, ws_clone.as_ref(), &notes_clone, &history_clone)
+                    .await
+            {
                 if let Ok(serialized) = serde_json::to_string(&resp) {
                     let _ = tx_clone.send(serialized);
                 }
@@ -70,6 +82,8 @@ pub async fn handle_request(
     req: Value,
     pty: &PtyManager,
     ws: Option<&WsServerHandle>,
+    notes: &NotesStore,
+    history: &HistoryStore,
 ) -> Option<Value> {
     let req_id = req.get("id").cloned();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
@@ -174,7 +188,7 @@ pub async fn handle_request(
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            let result = call_tool(name, &args, pty, ws).await;
+            let result = call_tool(name, &args, pty, ws, notes, history).await;
             Some(json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -200,8 +214,10 @@ async fn call_tool(
     args: &serde_json::Map<String, Value>,
     pty: &PtyManager,
     ws: Option<&WsServerHandle>,
+    notes: &NotesStore,
+    history: &HistoryStore,
 ) -> Value {
-    match dispatch_tool(name, args, pty, ws).await {
+    match dispatch_tool(name, args, pty, ws, notes, history).await {
         Ok(val) => val,
         Err(err) => tool_error(format!("{err:#}")),
     }
@@ -212,6 +228,8 @@ async fn dispatch_tool(
     args: &serde_json::Map<String, Value>,
     pty: &PtyManager,
     ws: Option<&WsServerHandle>,
+    notes: &NotesStore,
+    history: &HistoryStore,
 ) -> anyhow::Result<Value> {
     match name {
         // --- Model-visible tools ---
@@ -280,6 +298,7 @@ async fn dispatch_tool(
         "terminal_exec" => {
             let command = req_str(args, "command")?;
             let sid = resolve_target_session(args, pty).await?;
+            history.record(command);
             let timeout_ms = opt_u64(args, "timeoutMs").unwrap_or(15_000);
             let idle_ms = opt_u64(args, "idleMs").unwrap_or(700);
             let expect = opt_str(args, "expectPattern");
@@ -342,6 +361,39 @@ async fn dispatch_tool(
                 }),
             ))
         }
+        "terminal_suggest" => {
+            let command = req_str(args, "command")?;
+            let explanation = opt_str(args, "explanation");
+            let sid = resolve_target_session(args, pty).await?;
+            let session = pty.suggest_command(&sid, command, explanation).await?;
+            Ok(tool_ok(
+                format!(
+                    "Staged suggested command in `{sid}`: `{command}`. The user can click Run, Insert, or Dismiss in the Terminal pane."
+                ),
+                json!({ "session": session }),
+            ))
+        }
+        "terminal_notes" => {
+            let sid = opt_str(args, "sessionId");
+            let limit = opt_u64(args, "limit").unwrap_or(25) as usize;
+            let (items, file_uri) = notes.list_notes(sid, limit);
+            let summary = if items.is_empty() {
+                format!("No terminal selection notes recorded yet (file: {file_uri}).")
+            } else {
+                let mut lines = vec![format!("{} note(s) (file: {file_uri}):", items.len())];
+                for n in &items {
+                    lines.push(format!("- [{}] `{}`: {}", n.timestamp, n.session_id, n.comment));
+                }
+                lines.join("\n")
+            };
+            Ok(tool_ok(
+                summary,
+                json!({
+                    "notes": items,
+                    "notesFileUri": file_uri
+                }),
+            ))
+        }
         // --- App-only tools ---
         "app_bootstrap" => {
             let active_id = pty.ensure_default_session().await?;
@@ -352,7 +404,8 @@ async fn dispatch_tool(
                     "wsUrl": ws.map(WsServerHandle::ws_url).unwrap_or_default(),
                     "wsToken": ws.map(|h| h.token.clone()).unwrap_or_default(),
                     "activeSessionId": active_id,
-                    "sessions": sessions
+                    "sessions": sessions,
+                    "notesFileUri": notes.notes_file_uri()
                 }),
             ))
         }
@@ -419,6 +472,56 @@ async fn dispatch_tool(
             let mode = opt_str(args, "mode");
             let blindfold = args.get("privacyBlindfold").and_then(Value::as_bool);
             let session = pty.set_control(sid, mode, blindfold).await?;
+            Ok(tool_ok("ok", json!({ "session": session })))
+        }
+        "app_add_note" => {
+            let sid = req_str(args, "sessionId")?;
+            let selection = opt_str(args, "selection").unwrap_or("");
+            let comment = req_str(args, "comment")?;
+            let (note, file_uri) = notes.add_note(sid, selection, comment)?;
+            Ok(tool_ok(
+                "ok",
+                json!({
+                    "note": note,
+                    "notesFileUri": file_uri
+                }),
+            ))
+        }
+        "app_get_notes" => {
+            let sid = opt_str(args, "sessionId");
+            let limit = opt_u64(args, "limit").unwrap_or(50) as usize;
+            let (items, file_uri) = notes.list_notes(sid, limit);
+            Ok(tool_ok(
+                "ok",
+                json!({
+                    "notes": items,
+                    "notesFileUri": file_uri
+                }),
+            ))
+        }
+        "app_search_history" => {
+            let query = opt_str(args, "query").unwrap_or("");
+            let limit = opt_u64(args, "limit").unwrap_or(40) as usize;
+            let commands = history.search(query, limit);
+            Ok(tool_ok("ok", json!({ "commands": commands })))
+        }
+        "app_accept_suggestion" => {
+            let sid = req_str(args, "sessionId")?;
+            let execute = args
+                .get("execute")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (session, cmd) = pty.accept_suggestion(sid, execute).await?;
+            if execute {
+                if let Some(c) = cmd {
+                    history.record(&c);
+                }
+            }
+            Ok(tool_ok("ok", json!({ "session": session })))
+        }
+        "app_dismiss_suggestion" => {
+            let sid = req_str(args, "sessionId")?;
+            let session = pty.dismiss_suggestion(sid).await?;
             Ok(tool_ok("ok", json!({ "session": session })))
         }
         unknown => anyhow::bail!("unknown tool: {unknown}"),

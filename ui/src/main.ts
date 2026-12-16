@@ -7,8 +7,10 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal, type ITheme } from '@xterm/xterm';
+import { z } from 'zod';
 
 type ControlMode =
   | { kind: 'shared' }
@@ -18,6 +20,13 @@ type ControlMode =
 type SessionStatus =
   | { kind: 'running' }
   | { kind: 'exited'; code?: number | null };
+
+interface PendingSuggestion {
+  id: string;
+  sessionId: string;
+  command: string;
+  explanation: string;
+}
 
 interface SessionSummary {
   id: string;
@@ -29,7 +38,9 @@ interface SessionSummary {
   status: SessionStatus;
   controlMode: ControlMode;
   echoDisabled: boolean;
+  echoJustResumed: boolean;
   privacyBlindfold: boolean;
+  pendingSuggestion: PendingSuggestion | null;
   totalBytes: number;
 }
 
@@ -38,6 +49,7 @@ interface BootstrapResult {
   wsToken: string;
   activeSessionId: string;
   sessions: SessionSummary[];
+  notesFileUri?: string;
 }
 
 interface AttachResult {
@@ -51,6 +63,14 @@ interface PollResult {
   offset: number;
   dataB64: string;
   timedOut: boolean;
+}
+
+interface NoteResult {
+  note?: {
+    id: string;
+    commentLines: string[];
+  };
+  notesFileUri?: string;
 }
 
 const DARK_XTERM_THEME: ITheme = {
@@ -101,6 +121,24 @@ const LIGHT_XTERM_THEME: ITheme = {
   brightWhite: '#8c959f',
 };
 
+const NERD_FONT_STACK = [
+  "'0xProto Nerd Font Mono'",
+  "'0xProto Nerd Font'",
+  "'MesloLGS NF'",
+  "'MesloLGS Nerd Font Mono'",
+  "'JetBrainsMono Nerd Font Mono'",
+  "'FiraCode Nerd Font Mono'",
+  "'Hack Nerd Font Mono'",
+  "'CaskaydiaCove Nerd Font Mono'",
+  "'Symbols Nerd Font Mono'",
+  'ui-monospace',
+  'SFMono-Regular',
+  'Menlo',
+  'Monaco',
+  'Consolas',
+  'monospace',
+].join(', ');
+
 function encodeBase64Utf8(text: string): string {
   const bytes = new TextEncoder().encode(text);
   let binary = '';
@@ -146,6 +184,18 @@ function normalizeStatus(raw: unknown): SessionStatus {
   return { kind: 'running' };
 }
 
+function normalizeSuggestion(raw: unknown): PendingSuggestion | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.command !== 'string' || !rec.command) return null;
+  return {
+    id: typeof rec.id === 'string' ? rec.id : 'sugg',
+    sessionId: typeof rec.sessionId === 'string' ? rec.sessionId : '',
+    command: rec.command,
+    explanation: typeof rec.explanation === 'string' ? rec.explanation : '',
+  };
+}
+
 function normalizeSession(raw: unknown): SessionSummary | null {
   if (!raw || typeof raw !== 'object') return null;
   const rec = raw as Record<string, unknown>;
@@ -160,7 +210,9 @@ function normalizeSession(raw: unknown): SessionSummary | null {
     status: normalizeStatus(rec.status),
     controlMode: normalizeControlMode(rec.controlMode),
     echoDisabled: Boolean(rec.echoDisabled),
+    echoJustResumed: Boolean(rec.echoJustResumed),
     privacyBlindfold: Boolean(rec.privacyBlindfold),
+    pendingSuggestion: normalizeSuggestion(rec.pendingSuggestion),
     totalBytes: typeof rec.totalBytes === 'number' ? rec.totalBytes : 0,
   };
 }
@@ -186,20 +238,80 @@ appRoot.innerHTML = `
       <div class="controls-area">
         <span class="badge mcp" id="transport-badge" title="Transport mode">MCP</span>
         <span class="badge private hidden" id="private-badge" title="Keystrokes hidden from agent">🔒 Private Input</span>
-        <button class="icon-btn" id="control-btn" type="button" title="Toggle between Shared and User Only mode">Shared</button>
-        <button class="icon-btn" id="blindfold-btn" type="button" title="Redact terminal_read output from the agent">Blindfold</button>
-        <button class="icon-btn" id="send-selection-btn" type="button" title="Attach selected terminal text to chat context">Send Selection</button>
+        <button class="icon-btn" id="search-toggle-btn" type="button" title="Search terminal (Cmd+F)">🔍</button>
+        <button class="icon-btn" id="history-toggle-btn" type="button" title="Local shell history (Cmd+Shift+R)">History</button>
+        <button class="icon-btn" id="control-btn" type="button" title="Toggle Shared vs User Only mode">Shared</button>
+        <button class="icon-btn" id="blindfold-btn" type="button" title="True Blindfold: hide PTY output from agent">Blindfold</button>
+        <button class="icon-btn" id="comment-btn" type="button" title="Annotate selected terminal lines with # comment" disabled>Comment</button>
+        <button class="icon-btn" id="notes-btn" type="button" title="Open terminal notes Markdown file">Notes</button>
+        <button class="icon-btn" id="send-selection-btn" type="button" title="Attach selected terminal text to your next chat message" disabled>Attach Selection</button>
+        <button class="icon-btn" id="btw-toggle-btn" type="button" title="Ask or send feedback to the main thread (Cmd+.)">Ask /btw</button>
         <button class="icon-btn primary" id="resume-btn" type="button" title="Hand control back to the agent and notify chat">Done — Resume Agent</button>
       </div>
     </div>
-    <div class="handoff-banner hidden" id="handoff-banner">
+
+    <div class="banner handoff-banner hidden" id="handoff-banner">
       <div class="handoff-text">
         <span id="handoff-label">Waiting for your input in the terminal.</span>
       </div>
       <button class="icon-btn primary" id="banner-resume-btn" type="button">Done — Resume Agent</button>
     </div>
+
+    <div class="banner suggest-banner hidden" id="suggest-banner">
+      <div class="suggest-main">
+        <span>💡</span>
+        <code class="suggest-cmd" id="suggest-cmd"></code>
+        <span class="suggest-desc" id="suggest-desc"></span>
+      </div>
+      <div class="suggest-actions">
+        <button class="icon-btn active-success" id="suggest-run-btn" type="button" title="Execute command in active terminal">▶ Run</button>
+        <button class="icon-btn primary" id="suggest-insert-btn" type="button" title="Insert onto prompt without pressing Enter">✎ Insert</button>
+        <button class="icon-btn" id="suggest-dismiss-btn" type="button" title="Dismiss suggestion">✕ Dismiss</button>
+      </div>
+    </div>
+
+    <div class="sub-bar hidden" id="search-bar">
+      <input class="text-input" id="search-input" type="text" placeholder="Find in terminal… (Enter: next, Shift+Enter: prev, Esc: close)" />
+      <button class="icon-btn" id="search-prev-btn" type="button">↑ Prev</button>
+      <button class="icon-btn" id="search-next-btn" type="button">↓ Next</button>
+      <button class="icon-btn" id="search-close-btn" type="button">✕</button>
+    </div>
+
+    <div class="sub-bar comment-bar hidden" id="comment-bar">
+      <div class="comment-preview" id="comment-preview"></div>
+      <div class="comment-row">
+        <input class="text-input" id="comment-input" type="text" placeholder="Write # comment on selection…" />
+        <button class="icon-btn" id="comment-save-btn" type="button">Save # Note</button>
+        <button class="icon-btn primary" id="comment-attach-btn" type="button">Save + Attach</button>
+        <button class="icon-btn active-success" id="comment-send-btn" type="button">Save + Ask Agent</button>
+        <button class="icon-btn" id="comment-cancel-btn" type="button">✕</button>
+      </div>
+    </div>
+
     <div class="terminal-stage" id="terminal-stage">
       <div id="terminal-container"></div>
+
+      <div class="history-popover hidden" id="history-popover">
+        <div class="history-head">
+          <input class="text-input" id="history-input" type="text" placeholder="Filter local shell history (Enter: insert, Shift+Enter: run, Esc: close)" />
+          <button class="icon-btn" id="history-close-btn" type="button">✕</button>
+        </div>
+        <div class="history-list" id="history-list"></div>
+      </div>
+
+      <div class="toast hidden" id="toast"></div>
+    </div>
+
+    <div class="sub-bar bottom hidden" id="btw-bar">
+      <div class="btw-row">
+        <input class="text-input" id="btw-input" type="text" placeholder="/btw ask for a command or give feedback to the main thread… (Enter to send, Esc to close)" />
+        <label class="check-pill hidden" id="btw-sel-wrap">
+          <input type="checkbox" id="btw-include-sel" checked />
+          <span>Include selection</span>
+        </label>
+        <button class="icon-btn primary" id="btw-send-btn" type="button">Send</button>
+        <button class="icon-btn" id="btw-close-btn" type="button">✕</button>
+      </div>
     </div>
   </div>
 `;
@@ -207,27 +319,72 @@ appRoot.innerHTML = `
 const tabsArea = document.getElementById('tabs-area') as HTMLDivElement;
 const transportBadge = document.getElementById('transport-badge') as HTMLSpanElement;
 const privateBadge = document.getElementById('private-badge') as HTMLSpanElement;
+const searchToggleBtn = document.getElementById('search-toggle-btn') as HTMLButtonElement;
+const historyToggleBtn = document.getElementById('history-toggle-btn') as HTMLButtonElement;
 const controlBtn = document.getElementById('control-btn') as HTMLButtonElement;
 const blindfoldBtn = document.getElementById('blindfold-btn') as HTMLButtonElement;
+const commentBtn = document.getElementById('comment-btn') as HTMLButtonElement;
+const notesBtn = document.getElementById('notes-btn') as HTMLButtonElement;
 const sendSelectionBtn = document.getElementById('send-selection-btn') as HTMLButtonElement;
+const btwToggleBtn = document.getElementById('btw-toggle-btn') as HTMLButtonElement;
 const resumeBtn = document.getElementById('resume-btn') as HTMLButtonElement;
+
 const handoffBanner = document.getElementById('handoff-banner') as HTMLDivElement;
 const handoffLabel = document.getElementById('handoff-label') as HTMLSpanElement;
 const bannerResumeBtn = document.getElementById('banner-resume-btn') as HTMLButtonElement;
+
+const suggestBanner = document.getElementById('suggest-banner') as HTMLDivElement;
+const suggestCmd = document.getElementById('suggest-cmd') as HTMLElement;
+const suggestDesc = document.getElementById('suggest-desc') as HTMLSpanElement;
+const suggestRunBtn = document.getElementById('suggest-run-btn') as HTMLButtonElement;
+const suggestInsertBtn = document.getElementById('suggest-insert-btn') as HTMLButtonElement;
+const suggestDismissBtn = document.getElementById('suggest-dismiss-btn') as HTMLButtonElement;
+
+const searchBar = document.getElementById('search-bar') as HTMLDivElement;
+const searchInput = document.getElementById('search-input') as HTMLInputElement;
+const searchPrevBtn = document.getElementById('search-prev-btn') as HTMLButtonElement;
+const searchNextBtn = document.getElementById('search-next-btn') as HTMLButtonElement;
+const searchCloseBtn = document.getElementById('search-close-btn') as HTMLButtonElement;
+
+const commentBar = document.getElementById('comment-bar') as HTMLDivElement;
+const commentPreview = document.getElementById('comment-preview') as HTMLDivElement;
+const commentInput = document.getElementById('comment-input') as HTMLInputElement;
+const commentSaveBtn = document.getElementById('comment-save-btn') as HTMLButtonElement;
+const commentAttachBtn = document.getElementById('comment-attach-btn') as HTMLButtonElement;
+const commentSendBtn = document.getElementById('comment-send-btn') as HTMLButtonElement;
+const commentCancelBtn = document.getElementById('comment-cancel-btn') as HTMLButtonElement;
+
+const historyPopover = document.getElementById('history-popover') as HTMLDivElement;
+const historyInput = document.getElementById('history-input') as HTMLInputElement;
+const historyList = document.getElementById('history-list') as HTMLDivElement;
+const historyCloseBtn = document.getElementById('history-close-btn') as HTMLButtonElement;
+
+const btwBar = document.getElementById('btw-bar') as HTMLDivElement;
+const btwInput = document.getElementById('btw-input') as HTMLInputElement;
+const btwSelWrap = document.getElementById('btw-sel-wrap') as HTMLLabelElement;
+const btwIncludeSel = document.getElementById('btw-include-sel') as HTMLInputElement;
+const btwSendBtn = document.getElementById('btw-send-btn') as HTMLButtonElement;
+const btwCloseBtn = document.getElementById('btw-close-btn') as HTMLButtonElement;
+
+const toastEl = document.getElementById('toast') as HTMLDivElement;
 const terminalStage = document.getElementById('terminal-stage') as HTMLDivElement;
 const terminalContainer = document.getElementById('terminal-container') as HTMLDivElement;
 
 const term = new Terminal({
+  allowProposedApi: true,
   cursorBlink: true,
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  customGlyphs: true,
+  fontFamily: NERD_FONT_STACK,
   fontSize: 13,
-  lineHeight: 1.25,
+  lineHeight: 1.0,
   scrollback: 5000,
   theme: DARK_XTERM_THEME,
 });
 
 const fitAddon = new FitAddon();
+const searchAddon = new SearchAddon();
 term.loadAddon(fitAddon);
+term.loadAddon(searchAddon);
 term.loadAddon(new WebLinksAddon());
 term.open(terminalContainer);
 
@@ -237,12 +394,28 @@ const sessionOffsets = new Map<string, number>();
 
 let wsUrl: string | null = null;
 let wsToken: string | null = null;
+let notesFileUri: string | null = null;
 let ws: WebSocket | null = null;
 let wsConnected = false;
 let wsReconnectDelay = 400;
 let wsReconnectTimer: number | null = null;
 let pollLoopRunning = false;
 let currentTheme: 'light' | 'dark' = 'dark';
+let pendingCommentSelection = '';
+let historyItems: string[] = [];
+let historySelectedIdx = 0;
+let historyTimer: number | null = null;
+let toastTimer: number | null = null;
+
+function showToast(msg: string): void {
+  toastEl.textContent = msg;
+  toastEl.classList.remove('hidden');
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastEl.classList.add('hidden');
+    toastTimer = null;
+  }, 2400);
+}
 
 function resolveTheme(themeStr?: string): 'light' | 'dark' {
   return themeStr === 'light' ? 'light' : 'dark';
@@ -265,6 +438,14 @@ function applyThemeToTerminal(themeStr?: string): void {
 
 function currentSession(): SessionSummary | undefined {
   return sessions.find((s) => s.id === activeSessionId);
+}
+
+function updateSelectionButtons(): void {
+  const hasSel = term.getSelection().trim().length > 0;
+  const canCtx = Boolean(app.getHostCapabilities()?.updateModelContext);
+  sendSelectionBtn.disabled = !hasSel || !canCtx;
+  commentBtn.disabled = !hasSel;
+  btwSelWrap.classList.toggle('hidden', !hasSel);
 }
 
 function renderState(): void {
@@ -329,6 +510,7 @@ function renderState(): void {
     controlBtn.className = 'icon-btn';
     blindfoldBtn.className = 'icon-btn';
     handoffBanner.classList.add('hidden');
+    suggestBanner.classList.add('hidden');
     return;
   }
 
@@ -346,16 +528,29 @@ function renderState(): void {
   blindfoldBtn.textContent = active.privacyBlindfold ? '🔒 Blindfolded' : 'Blindfold';
   blindfoldBtn.className = active.privacyBlindfold ? 'icon-btn active-danger' : 'icon-btn';
 
-  const showHandoff = active.echoDisabled || active.controlMode.kind === 'awaiting_user';
+  const showHandoff =
+    active.echoDisabled || active.echoJustResumed || active.controlMode.kind === 'awaiting_user';
   handoffBanner.classList.toggle('hidden', !showHandoff);
+  handoffBanner.classList.toggle('resumed', Boolean(active.echoJustResumed && !active.echoDisabled));
   if (showHandoff) {
     if (active.echoDisabled) {
       handoffLabel.textContent =
         '🔒 Private input mode (ECHO off — password/secret prompt). Your typing is hidden from the agent.';
+    } else if (active.echoJustResumed) {
+      handoffLabel.textContent = "✓ Input received — click 'Done — Resume Agent' when ready.";
     } else if (active.controlMode.kind === 'awaiting_user') {
       handoffLabel.textContent = `⏸ ${active.controlMode.reason}`;
     }
   }
+
+  const sugg = active.pendingSuggestion;
+  suggestBanner.classList.toggle('hidden', !sugg);
+  if (sugg) {
+    suggestCmd.textContent = sugg.command;
+    suggestDesc.textContent = sugg.explanation ? `— ${sugg.explanation}` : '';
+  }
+
+  scheduleFit();
 }
 
 function upsertSession(updated: SessionSummary): void {
@@ -368,7 +563,12 @@ function upsertSession(updated: SessionSummary): void {
   renderState();
 }
 
-function writeReplayOrChunk(sessionId: string, offset: number, dataB64: string, resetTerminal: boolean): void {
+function writeReplayOrChunk(
+  sessionId: string,
+  offset: number,
+  dataB64: string,
+  resetTerminal: boolean,
+): void {
   if (sessionId !== activeSessionId) return;
   if (resetTerminal) {
     term.reset();
@@ -380,7 +580,7 @@ function writeReplayOrChunk(sessionId: string, offset: number, dataB64: string, 
   sessionOffsets.set(sessionId, offset);
 }
 
-const app = new App({ name: 'Antigravity Terminal', version: '0.1.0' }, {});
+const app = new App({ name: 'Antigravity Terminal', version: '0.2.0' }, {});
 
 app.ontoolinput = () => {
   // Initial render already shows terminal container cleanly.
@@ -390,6 +590,7 @@ app.ontoolresult = (result) => {
   const payload = extractStructured<{
     activeSessionId?: string;
     sessions?: unknown[];
+    session?: unknown;
   }>(result);
   if (!payload) return;
   if (Array.isArray(payload.sessions)) {
@@ -399,6 +600,10 @@ app.ontoolresult = (result) => {
     if (parsed.length > 0) {
       sessions = parsed;
     }
+  }
+  const single = normalizeSession(payload.session);
+  if (single) {
+    upsertSession(single);
   }
   if (typeof payload.activeSessionId === 'string' && payload.activeSessionId !== activeSessionId) {
     void switchSession(payload.activeSessionId);
@@ -542,7 +747,10 @@ async function resumeAgent(): Promise<void> {
 async function sendSelectionToChat(): Promise<void> {
   if (!app.getHostCapabilities()?.updateModelContext) return;
   const sel = term.getSelection().trim();
-  if (!sel) return;
+  if (!sel) {
+    showToast('Select text in the terminal first');
+    return;
+  }
   const active = currentSession();
   await app.updateModelContext({
     content: [
@@ -557,6 +765,254 @@ async function sendSelectionToChat(): Promise<void> {
       } as never,
     ],
   });
+  const prev = sendSelectionBtn.textContent;
+  sendSelectionBtn.textContent = '✓ Attached';
+  sendSelectionBtn.classList.add('active-success');
+  showToast('Attached selection to your next chat message');
+  window.setTimeout(() => {
+    sendSelectionBtn.textContent = prev || 'Attach Selection';
+    sendSelectionBtn.classList.remove('active-success');
+  }, 1800);
+}
+
+function openCommentBar(): void {
+  const sel = term.getSelection().trim();
+  if (!sel) {
+    showToast('Select lines in the terminal to comment on');
+    return;
+  }
+  pendingCommentSelection = sel;
+  const lines = sel.split('\n');
+  commentPreview.textContent =
+    lines.length > 4 ? `${lines.slice(0, 4).join('\n')}\n… (+${lines.length - 4} lines)` : sel;
+  commentBar.classList.remove('hidden');
+  commentInput.value = '';
+  scheduleFit();
+  commentInput.focus();
+}
+
+function closeCommentBar(): void {
+  commentBar.classList.add('hidden');
+  pendingCommentSelection = '';
+  scheduleFit();
+  term.focus();
+}
+
+async function saveComment(action: 'save' | 'attach' | 'send'): Promise<void> {
+  const active = currentSession();
+  const comment = commentInput.value.trim();
+  if (!active || !comment) return;
+
+  const res = await app.callServerTool({
+    name: 'app_add_note',
+    arguments: {
+      sessionId: active.id,
+      selection: pendingCommentSelection,
+      comment,
+    },
+  });
+  const payload = extractStructured<NoteResult>(res);
+  if (payload?.notesFileUri) {
+    notesFileUri = payload.notesFileUri;
+  }
+
+  // Write dimmed `#` lines visually in the terminal display without touching shell stdin.
+  const lines = payload?.note?.commentLines ??
+    comment
+      .split('\n')
+      .map((l) => l.trimEnd())
+      .filter((l) => l.trim().length > 0)
+      .map((l) => (l.startsWith('#') ? l : `# ${l}`));
+  if (lines.length > 0) {
+    const rendered = lines.map((l) => `\x1b[2;36m${l}\x1b[0m`).join('\r\n');
+    term.write(`\r\n${rendered}\r\n`);
+  }
+
+  const formattedBlock = `${lines.join('\n')}\n\`\`\`\n${pendingCommentSelection}\n\`\`\``;
+  if (action === 'attach' && app.getHostCapabilities()?.updateModelContext) {
+    await app.updateModelContext({
+      content: [
+        {
+          type: 'text',
+          text: `Terminal note (${active.id}):\n${formattedBlock}`,
+          _meta: {
+            'com.google.antigravity/ui': {
+              label: 'Terminal note',
+            },
+          },
+        } as never,
+      ],
+    });
+    showToast('Saved # note & attached to next message');
+  } else if (action === 'send' && app.getHostCapabilities()?.message) {
+    await app.sendMessage({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `[Terminal Note · ${active.id}]\n${formattedBlock}`,
+        },
+      ],
+    });
+    showToast('Saved # note & sent to chat');
+  } else {
+    showToast('Saved # note to terminal-notes.md');
+  }
+
+  closeCommentBar();
+}
+
+async function openNotesFile(): Promise<void> {
+  if (!notesFileUri) {
+    const res = await app.callServerTool({ name: 'app_get_notes', arguments: {} });
+    const payload = extractStructured<{ notesFileUri?: string }>(res);
+    if (payload?.notesFileUri) {
+      notesFileUri = payload.notesFileUri;
+    }
+  }
+  if (!notesFileUri) {
+    showToast('Notes file path unavailable');
+    return;
+  }
+  try {
+    const result = await app.request(
+      {
+        method: 'com.google.antigravity/toggle-aux-pane',
+        params: { tabType: 'fileView', uri: notesFileUri },
+      } as never,
+      z.object({ isError: z.boolean().optional() }).passthrough(),
+    );
+    if (result?.isError) {
+      showToast(`Notes saved at ${notesFileUri.replace('file://', '')}`);
+    }
+  } catch {
+    showToast(`Notes saved at ${notesFileUri.replace('file://', '')}`);
+  }
+}
+
+function toggleBtwBar(forceOpen?: boolean): void {
+  if (!app.getHostCapabilities()?.message) return;
+  const open = forceOpen !== undefined ? forceOpen : btwBar.classList.contains('hidden');
+  btwBar.classList.toggle('hidden', !open);
+  updateSelectionButtons();
+  scheduleFit();
+  if (open) {
+    btwInput.focus();
+  } else {
+    term.focus();
+  }
+}
+
+async function sendBtwMessage(): Promise<void> {
+  if (!app.getHostCapabilities()?.message) return;
+  const prompt = btwInput.value.trim();
+  if (!prompt) return;
+  const active = currentSession();
+  const sel = btwIncludeSel.checked ? term.getSelection().trim() : '';
+  const body = sel
+    ? `[Terminal /btw · ${active?.id ?? 'unknown'}] ${prompt}\n\`\`\`\n${sel}\n\`\`\``
+    : `[Terminal /btw · ${active?.id ?? 'unknown'}] ${prompt}`;
+
+  await app.sendMessage({
+    role: 'user',
+    content: [{ type: 'text', text: body }],
+  });
+  btwInput.value = '';
+  showToast('✓ Sent /btw to main thread');
+  toggleBtwBar(false);
+}
+
+async function acceptSuggestion(execute: boolean): Promise<void> {
+  const active = currentSession();
+  if (!active) return;
+  const res = await app.callServerTool({
+    name: 'app_accept_suggestion',
+    arguments: { sessionId: active.id, execute },
+  });
+  const payload = extractStructured<{ session?: unknown }>(res);
+  const updated = normalizeSession(payload?.session);
+  if (updated) upsertSession(updated);
+  term.focus();
+}
+
+async function dismissSuggestion(): Promise<void> {
+  const active = currentSession();
+  if (!active) return;
+  const res = await app.callServerTool({
+    name: 'app_dismiss_suggestion',
+    arguments: { sessionId: active.id },
+  });
+  const payload = extractStructured<{ session?: unknown }>(res);
+  const updated = normalizeSession(payload?.session);
+  if (updated) upsertSession(updated);
+  term.focus();
+}
+
+function toggleSearchBar(forceOpen?: boolean): void {
+  const open = forceOpen !== undefined ? forceOpen : searchBar.classList.contains('hidden');
+  searchBar.classList.toggle('hidden', !open);
+  scheduleFit();
+  if (open) {
+    searchInput.focus();
+    searchInput.select();
+  } else {
+    searchAddon.clearDecorations();
+    term.focus();
+  }
+}
+
+function toggleHistoryPopover(forceOpen?: boolean): void {
+  const open = forceOpen !== undefined ? forceOpen : historyPopover.classList.contains('hidden');
+  historyPopover.classList.toggle('hidden', !open);
+  if (open) {
+    historyInput.value = '';
+    historySelectedIdx = 0;
+    void fetchHistory('');
+    historyInput.focus();
+  } else {
+    term.focus();
+  }
+}
+
+async function fetchHistory(query: string): Promise<void> {
+  const res = await app.callServerTool({
+    name: 'app_search_history',
+    arguments: { query, limit: 35 },
+  });
+  const payload = extractStructured<{ commands?: unknown[] }>(res);
+  historyItems = Array.isArray(payload?.commands)
+    ? payload.commands.filter((c): c is string => typeof c === 'string')
+    : [];
+  historySelectedIdx = 0;
+  renderHistoryList();
+}
+
+function renderHistoryList(): void {
+  historyList.innerHTML = '';
+  if (historyItems.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'history-empty';
+    empty.textContent = 'No matching commands in local shell history.';
+    historyList.appendChild(empty);
+    return;
+  }
+  historyItems.forEach((cmd, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `history-item${idx === historySelectedIdx ? ' selected' : ''}`;
+    btn.textContent = cmd;
+    btn.title = cmd;
+    btn.addEventListener('click', (ev) => {
+      void pickHistoryItem(cmd, ev.shiftKey);
+    });
+    historyList.appendChild(btn);
+  });
+}
+
+async function pickHistoryItem(cmd: string, execute: boolean): Promise<void> {
+  const text = execute ? `${cmd}\r` : cmd;
+  await sendInputBytes(text);
+  toggleHistoryPopover(false);
 }
 
 async function sendInputBytes(data: string): Promise<void> {
@@ -725,45 +1181,159 @@ term.onData((data) => {
   void sendInputBytes(data);
 });
 
+term.onSelectionChange(() => {
+  updateSelectionButtons();
+});
+
 term.attachCustomKeyEventHandler((ev) => {
   if (ev.type !== 'keydown') return true;
   const isMeta = ev.metaKey && !ev.ctrlKey && !ev.altKey;
-  if (isMeta && ev.key.toLowerCase() === 'c' && term.hasSelection()) {
+  if (isMeta && !ev.shiftKey && ev.key.toLowerCase() === 'c' && term.hasSelection()) {
     void navigator.clipboard?.writeText(term.getSelection());
     return false;
   }
-  if (isMeta && ev.key.toLowerCase() === 'v') {
+  if (isMeta && !ev.shiftKey && ev.key.toLowerCase() === 'v') {
     void navigator.clipboard?.readText().then((txt) => {
       if (txt) void sendInputBytes(txt);
     });
     return false;
   }
-  if (isMeta && ev.key.toLowerCase() === 'k') {
+  if (isMeta && !ev.shiftKey && ev.key.toLowerCase() === 'k') {
     term.clear();
+    return false;
+  }
+  if (isMeta && !ev.shiftKey && ev.key.toLowerCase() === 'f') {
+    toggleSearchBar(true);
+    return false;
+  }
+  if (isMeta && ev.shiftKey && ev.key.toLowerCase() === 'r') {
+    toggleHistoryPopover(true);
+    return false;
+  }
+  if (isMeta && !ev.shiftKey && ev.key === '.') {
+    toggleBtwBar(true);
     return false;
   }
   return true;
 });
+
+window.addEventListener('keydown', (ev) => {
+  if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'f') {
+    ev.preventDefault();
+    toggleSearchBar(true);
+  } else if (ev.metaKey && ev.shiftKey && !ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === 'r') {
+    ev.preventDefault();
+    toggleHistoryPopover(true);
+  } else if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key === '.') {
+    ev.preventDefault();
+    toggleBtwBar(true);
+  }
+});
+
+// Keep terminal selection intact when clicking selection-dependent buttons.
+for (const btn of [sendSelectionBtn, commentBtn, btwToggleBtn]) {
+  btn.addEventListener('mousedown', (ev) => ev.preventDefault());
+}
 
 const resizeObserver = new ResizeObserver(() => {
   scheduleFit();
 });
 resizeObserver.observe(terminalStage);
 
-controlBtn.addEventListener('click', () => {
-  void toggleControlMode();
+searchToggleBtn.addEventListener('click', () => toggleSearchBar());
+historyToggleBtn.addEventListener('click', () => toggleHistoryPopover());
+controlBtn.addEventListener('click', () => void toggleControlMode());
+blindfoldBtn.addEventListener('click', () => void toggleBlindfold());
+commentBtn.addEventListener('click', () => openCommentBar());
+notesBtn.addEventListener('click', () => void openNotesFile());
+sendSelectionBtn.addEventListener('click', () => void sendSelectionToChat());
+btwToggleBtn.addEventListener('click', () => toggleBtwBar());
+resumeBtn.addEventListener('click', () => void resumeAgent());
+bannerResumeBtn.addEventListener('click', () => void resumeAgent());
+
+suggestRunBtn.addEventListener('click', () => void acceptSuggestion(true));
+suggestInsertBtn.addEventListener('click', () => void acceptSuggestion(false));
+suggestDismissBtn.addEventListener('click', () => void dismissSuggestion());
+
+searchInput.addEventListener('input', () => {
+  const q = searchInput.value;
+  if (q) searchAddon.findNext(q);
+  else searchAddon.clearDecorations();
 });
-blindfoldBtn.addEventListener('click', () => {
-  void toggleBlindfold();
+searchInput.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    if (searchInput.value) {
+      if (ev.shiftKey) searchAddon.findPrevious(searchInput.value);
+      else searchAddon.findNext(searchInput.value);
+    }
+  } else if (ev.key === 'Escape') {
+    toggleSearchBar(false);
+  }
 });
-sendSelectionBtn.addEventListener('click', () => {
-  void sendSelectionToChat();
+searchNextBtn.addEventListener('click', () => {
+  if (searchInput.value) searchAddon.findNext(searchInput.value);
 });
-resumeBtn.addEventListener('click', () => {
-  void resumeAgent();
+searchPrevBtn.addEventListener('click', () => {
+  if (searchInput.value) searchAddon.findPrevious(searchInput.value);
 });
-bannerResumeBtn.addEventListener('click', () => {
-  void resumeAgent();
+searchCloseBtn.addEventListener('click', () => toggleSearchBar(false));
+
+commentSaveBtn.addEventListener('click', () => void saveComment('save'));
+commentAttachBtn.addEventListener('click', () => void saveComment('attach'));
+commentSendBtn.addEventListener('click', () => void saveComment('send'));
+commentCancelBtn.addEventListener('click', () => closeCommentBar());
+commentInput.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+    ev.preventDefault();
+    void saveComment(app.getHostCapabilities()?.message ? 'send' : 'save');
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    void saveComment('save');
+  } else if (ev.key === 'Escape') {
+    closeCommentBar();
+  }
+});
+
+btwSendBtn.addEventListener('click', () => void sendBtwMessage());
+btwCloseBtn.addEventListener('click', () => toggleBtwBar(false));
+btwInput.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    void sendBtwMessage();
+  } else if (ev.key === 'Escape') {
+    toggleBtwBar(false);
+  }
+});
+
+historyCloseBtn.addEventListener('click', () => toggleHistoryPopover(false));
+historyInput.addEventListener('input', () => {
+  if (historyTimer !== null) window.clearTimeout(historyTimer);
+  historyTimer = window.setTimeout(() => {
+    historyTimer = null;
+    void fetchHistory(historyInput.value);
+  }, 80);
+});
+historyInput.addEventListener('keydown', (ev) => {
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    if (historyItems.length > 0) {
+      historySelectedIdx = Math.min(historySelectedIdx + 1, historyItems.length - 1);
+      renderHistoryList();
+    }
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    if (historyItems.length > 0) {
+      historySelectedIdx = Math.max(historySelectedIdx - 1, 0);
+      renderHistoryList();
+    }
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    const chosen = historyItems[historySelectedIdx];
+    if (chosen) void pickHistoryItem(chosen, ev.shiftKey);
+  } else if (ev.key === 'Escape') {
+    toggleHistoryPopover(false);
+  }
 });
 
 async function init(): Promise<void> {
@@ -782,6 +1352,9 @@ async function init(): Promise<void> {
   const canContext = Boolean(caps?.updateModelContext);
   resumeBtn.classList.toggle('hidden', !canMessage);
   bannerResumeBtn.classList.toggle('hidden', !canMessage);
+  btwToggleBtn.classList.toggle('hidden', !canMessage);
+  commentSendBtn.classList.toggle('hidden', !canMessage);
+  commentAttachBtn.classList.toggle('hidden', !canContext);
   sendSelectionBtn.classList.toggle('hidden', !canContext);
 
   const bootRes = await app.callServerTool({
@@ -792,6 +1365,7 @@ async function init(): Promise<void> {
   if (boot) {
     wsUrl = boot.wsUrl;
     wsToken = boot.wsToken;
+    notesFileUri = boot.notesFileUri ?? null;
     sessions = Array.isArray(boot.sessions)
       ? boot.sessions.map(normalizeSession).filter((s): s is SessionSummary => s !== null)
       : [];
@@ -804,6 +1378,7 @@ async function init(): Promise<void> {
       startPollFallback();
     }
   }
+  updateSelectionButtons();
   scheduleFit();
 }
 

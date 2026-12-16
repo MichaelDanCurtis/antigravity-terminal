@@ -1,8 +1,8 @@
 {
   "name": "antigravity-terminal",
   "displayName": "Antigravity Terminal",
-  "version": "0.1.0",
-  "description": "Shared interactive PTY terminal in Antigravity with OS-level private password handoff for sudo, SSH, MFA, and interactive TUIs.",
+  "version": "0.2.0",
+  "description": "Shared interactive PTY terminal in Antigravity with True Blindfold privacy, OS-level sudo/password handoff, /btw quick-ask + command suggestions, and # selection notes.",
   "logo": "assets/logo.svg",
   "author": "Michael Curtis",
   "homepage": "https://github.com/MichaelDanCurtis/antigravity-terminal",
@@ -10,6 +10,6 @@
   "suggestedPrompts": [
     "Open the shared Antigravity Terminal so we can run commands together",
     "Run a command requiring sudo in the shared terminal and pause for my password",
-    "Start a second terminal tab and watch a live dev server together"
+    "Open a second terminal tab and watch a live dev server together"
   ]
 }

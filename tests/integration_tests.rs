@@ -1,6 +1,9 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
+use antigravity_terminal::history::HistoryStore;
 use antigravity_terminal::mcp_server::handle_request;
+use antigravity_terminal::notes::NotesStore;
 use antigravity_terminal::protocol::APP_URI;
 use antigravity_terminal::pty_manager::{ControlMode, CreateSessionOpts, PtyManager};
 use antigravity_terminal::ws_server::start_ws_server;
@@ -10,6 +13,11 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
+
+fn temp_test_dir(tag: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("agy-term-{tag}-{}", Uuid::new_v4().simple()))
+}
 
 fn sh_opts() -> CreateSessionOpts {
     CreateSessionOpts {
@@ -116,18 +124,18 @@ async fn test_control_mode_and_blindfold() {
     assert!(agent_err.is_err(), "agent write should fail in user_only mode");
 
     // User write must succeed even in user_only mode.
-    pty.write_user_bytes(&created.id, b"echo secret_line\r")
+    pty.write_user_bytes(&created.id, b"echo true_blindfold_secret\r")
         .await
         .expect("user write succeeds");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
 
     // Blindfold must redact terminal_read.
     let redacted = pty.read_screen(&created.id).await.expect("read screen");
     assert!(redacted.redacted);
     assert!(redacted.screen.contains("REDACTED"));
-    assert!(!redacted.screen.contains("secret_line"));
+    assert!(!redacted.screen.contains("true_blindfold_secret"));
 
-    // Turning off blindfold and returning to shared restores normal read + write.
+    // True Blindfold: turning off blindfold (without `clear`) must NOT expose secret output.
     let restored = pty
         .set_control(&created.id, Some("shared"), Some(false))
         .await
@@ -137,7 +145,18 @@ async fn test_control_mode_and_blindfold() {
 
     let clear = pty.read_screen(&created.id).await.expect("read clear");
     assert!(!clear.redacted);
-    assert!(clear.screen.contains("secret_line"));
+    assert!(!clear.screen.contains("true_blindfold_secret"));
+    assert!(clear
+        .screen
+        .contains("[... output hidden during privacy blindfold ...]"));
+
+    let after_exec = pty
+        .exec_command(&created.id, "echo after_blindfold", 6000, 300, Some("after_blindfold"))
+        .await
+        .expect("exec after blindfold");
+    assert!(after_exec.screen.contains("after_blindfold"));
+    assert!(!after_exec.screen.contains("true_blindfold_secret"));
+    assert!(!after_exec.new_output.contains("true_blindfold_secret"));
 
     pty.shutdown_all().await;
 }
@@ -216,6 +235,9 @@ async fn test_ws_auth_and_stream() {
 async fn test_mcp_protocol_handlers() {
     let pty = PtyManager::new();
     let ws = start_ws_server(pty.clone()).await.expect("start ws");
+    let data_dir = temp_test_dir("mcp");
+    let notes = NotesStore::new(data_dir.clone());
+    let history = HistoryStore::empty();
 
     // 1. initialize
     let init_resp = handle_request(
@@ -227,6 +249,8 @@ async fn test_mcp_protocol_handlers() {
         }),
         &pty,
         Some(&ws),
+        &notes,
+        &history,
     )
     .await
     .expect("initialize response");
@@ -239,12 +263,15 @@ async fn test_mcp_protocol_handlers() {
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
         &pty,
         Some(&ws),
+        &notes,
+        &history,
     )
     .await
     .expect("tools/list");
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
+    assert_eq!(tools.len(), 23);
 
     let open_tool = tools
         .iter()
@@ -278,6 +305,8 @@ async fn test_mcp_protocol_handlers() {
         json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }),
         &pty,
         Some(&ws),
+        &notes,
+        &history,
     )
     .await
     .expect("resources/list");
@@ -295,6 +324,8 @@ async fn test_mcp_protocol_handlers() {
         }),
         &pty,
         Some(&ws),
+        &notes,
+        &history,
     )
     .await
     .expect("resources/read");
@@ -317,6 +348,8 @@ async fn test_mcp_protocol_handlers() {
         }),
         &pty,
         Some(&ws),
+        &notes,
+        &history,
     )
     .await
     .expect("open_terminal");
@@ -332,11 +365,14 @@ async fn test_mcp_protocol_handlers() {
         }),
         &pty,
         Some(&ws),
+        &notes,
+        &history,
     )
     .await
     .expect("app_bootstrap");
     assert_eq!(boot_res["result"]["structuredContent"]["wsToken"], ws.token);
     assert_eq!(boot_res["result"]["structuredContent"]["wsUrl"], ws.ws_url());
+    assert!(boot_res["result"]["structuredContent"]["notesFileUri"].is_string());
 
     // 5. terminal_exec via MCP
     let exec_res = handle_request(
@@ -355,6 +391,8 @@ async fn test_mcp_protocol_handlers() {
         }),
         &pty,
         Some(&ws),
+        &notes,
+        &history,
     )
     .await
     .expect("terminal_exec");
@@ -365,4 +403,190 @@ async fn test_mcp_protocol_handlers() {
         .contains("mcp_exec_works"));
 
     pty.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(data_dir);
+}
+
+#[tokio::test]
+async fn test_suggest_notes_and_history() {
+    let pty = PtyManager::new();
+    let created = pty.create_session(sh_opts()).await.expect("create session");
+    let data_dir = temp_test_dir("notes");
+    let notes = NotesStore::new(data_dir.clone());
+    let history = HistoryStore::empty();
+
+    // 1. terminal_suggest -> app_accept_suggestion (insert first, then run)
+    let sugg_res = handle_request(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "terminal_suggest",
+                "arguments": {
+                    "sessionId": created.id,
+                    "command": "echo suggested_insert_ok",
+                    "explanation": "Prints confirmation"
+                }
+            }
+        }),
+        &pty,
+        None,
+        &notes,
+        &history,
+    )
+    .await
+    .expect("suggest");
+    assert_eq!(
+        sugg_res["result"]["structuredContent"]["session"]["pendingSuggestion"]["command"],
+        "echo suggested_insert_ok"
+    );
+
+    let insert_res = handle_request(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "app_accept_suggestion",
+                "arguments": { "sessionId": created.id, "execute": false }
+            }
+        }),
+        &pty,
+        None,
+        &notes,
+        &history,
+    )
+    .await
+    .expect("insert");
+    assert!(insert_res["result"]["structuredContent"]["session"]["pendingSuggestion"].is_null());
+
+    // Execute the staged command with execute=true and verify it records in history.
+    let _ = handle_request(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "terminal_suggest",
+                "arguments": {
+                    "sessionId": created.id,
+                    "command": "echo suggested_run_ok"
+                }
+            }
+        }),
+        &pty,
+        None,
+        &notes,
+        &history,
+    )
+    .await
+    .expect("suggest 2");
+
+    // Clear partial inserted line first with Ctrl-U so execute=true runs cleanly.
+    pty.write_user_bytes(&created.id, b"\x15").await.expect("ctrl-u");
+    let _ = handle_request(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "app_accept_suggestion",
+                "arguments": { "sessionId": created.id, "execute": true }
+            }
+        }),
+        &pty,
+        None,
+        &notes,
+        &history,
+    )
+    .await
+    .expect("run");
+
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let screen_res = pty.read_screen(&created.id).await.expect("read");
+    assert!(screen_res.screen.contains("suggested_run_ok"));
+
+    let hist_res = handle_request(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "app_search_history",
+                "arguments": { "query": "suggested_run" }
+            }
+        }),
+        &pty,
+        None,
+        &notes,
+        &history,
+    )
+    .await
+    .expect("search history");
+    assert_eq!(
+        hist_res["result"]["structuredContent"]["commands"][0],
+        "echo suggested_run_ok"
+    );
+
+    // 2. app_add_note -> terminal_notes + markdown file on disk
+    let add_note = handle_request(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "app_add_note",
+                "arguments": {
+                    "sessionId": created.id,
+                    "selection": "error: connection refused on 8080",
+                    "comment": "Remember to start backend first\nCheck port 8080"
+                }
+            }
+        }),
+        &pty,
+        None,
+        &notes,
+        &history,
+    )
+    .await
+    .expect("add note");
+    assert_eq!(
+        add_note["result"]["structuredContent"]["note"]["commentLines"],
+        json!([
+            "# Remember to start backend first",
+            "# Check port 8080"
+        ])
+    );
+
+    let list_notes = handle_request(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "terminal_notes",
+                "arguments": { "sessionId": created.id }
+            }
+        }),
+        &pty,
+        None,
+        &notes,
+        &history,
+    )
+    .await
+    .expect("terminal_notes");
+    assert_eq!(
+        list_notes["result"]["structuredContent"]["notes"]
+            .as_array()
+            .expect("notes")
+            .len(),
+        1
+    );
+    let md_path = data_dir.join("notes").join("terminal-notes.md");
+    let md_text = std::fs::read_to_string(&md_path).expect("read markdown notes");
+    assert!(md_text.contains("# Remember to start backend first"));
+    assert!(md_text.contains("error: connection refused on 8080"));
+
+    pty.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(data_dir);
 }
