@@ -1,0 +1,289 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 460" width="920" height="460" fill="none">
+  <style>
+    .font-ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+    /* 18s 3-scene loop */
+    @keyframes scene1 {
+      0%, 29% { opacity: 1; }
+      33%, 96% { opacity: 0; }
+      100% { opacity: 1; }
+    }
+    @keyframes scene2 {
+      0%, 30% { opacity: 0; }
+      34%, 62% { opacity: 1; }
+      66%, 100% { opacity: 0; }
+    }
+    @keyframes scene3 {
+      0%, 63% { opacity: 0; }
+      67%, 96% { opacity: 1; }
+      100% { opacity: 0; }
+    }
+
+    @keyframes s1-banner-amber {
+      0%, 5% { opacity: 0; transform: translateY(-4px); }
+      8%, 19% { opacity: 1; transform: translateY(0); }
+      21%, 100% { opacity: 0; transform: translateY(-4px); }
+    }
+    @keyframes s1-banner-green {
+      0%, 20% { opacity: 0; transform: translateY(-4px); }
+      22%, 31% { opacity: 1; transform: translateY(0); }
+      34%, 100% { opacity: 0; transform: translateY(-4px); }
+    }
+    @keyframes s1-dots {
+      0%, 10% { opacity: 0; }
+      14%, 32% { opacity: 1; }
+      35%, 100% { opacity: 0; }
+    }
+    @keyframes s1-private-pill {
+      0%, 6% { opacity: 0; }
+      9%, 20% { opacity: 1; }
+      22%, 100% { opacity: 0; }
+    }
+
+    @keyframes s2-btw-slide {
+      0%, 34% { opacity: 0; transform: translateY(8px); }
+      37%, 63% { opacity: 1; transform: translateY(0); }
+      66%, 100% { opacity: 0; transform: translateY(8px); }
+    }
+    @keyframes s2-suggest-slide {
+      0%, 40% { opacity: 0; transform: translateY(-5px); }
+      43%, 63% { opacity: 1; transform: translateY(0); }
+      66%, 100% { opacity: 0; transform: translateY(-5px); }
+    }
+    @keyframes s2-run-pulse {
+      0%, 47%, 54%, 100% { stroke: #3fb950; stroke-width: 1; }
+      50% { stroke: #56d364; stroke-width: 2.2; }
+    }
+    @keyframes s2-output {
+      0%, 51% { opacity: 0; }
+      54%, 64% { opacity: 1; }
+      67%, 100% { opacity: 0; }
+    }
+
+    @keyframes s3-blindfold-pill {
+      0%, 66% { fill: rgba(128,128,128,0.12); stroke: #30363d; }
+      69%, 96% { fill: rgba(248,81,73,0.22); stroke: #f85149; }
+      100% { fill: rgba(128,128,128,0.12); stroke: #30363d; }
+    }
+    @keyframes s3-comment {
+      0%, 76% { opacity: 0; }
+      80%, 96% { opacity: 1; }
+      100% { opacity: 0; }
+    }
+    @keyframes s3-saved-badge {
+      0%, 81% { opacity: 0; transform: translateY(4px); }
+      84%, 96% { opacity: 1; transform: translateY(0); }
+      100% { opacity: 0; }
+    }
+
+    @keyframes progress-bar {
+      0% { width: 0px; }
+      100% { width: 880px; }
+    }
+    @keyframes cursor-blink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+
+    .scene-1 { animation: scene1 18s ease-in-out infinite; }
+    .scene-2 { animation: scene2 18s ease-in-out infinite; }
+    .scene-3 { animation: scene3 18s ease-in-out infinite; }
+
+    .s1-amber { animation: s1-banner-amber 18s ease-in-out infinite; }
+    .s1-green { animation: s1-banner-green 18s ease-in-out infinite; }
+    .s1-dots { animation: s1-dots 18s ease-in-out infinite; }
+    .s1-priv { animation: s1-private-pill 18s ease-in-out infinite; }
+
+    .s2-btw { animation: s2-btw-slide 18s ease-in-out infinite; }
+    .s2-suggest { animation: s2-suggest-slide 18s ease-in-out infinite; }
+    .s2-run-btn { animation: s2-run-pulse 18s ease-in-out infinite; }
+    .s2-out { animation: s2-output 18s ease-in-out infinite; }
+
+    .s3-bf-btn { animation: s3-blindfold-pill 18s ease-in-out infinite; }
+    .s3-cmt { animation: s3-comment 18s ease-in-out infinite; }
+    .s3-saved { animation: s3-saved-badge 18s ease-in-out infinite; }
+
+    .prog { animation: progress-bar 18s linear infinite; }
+    .cursor { animation: cursor-blink 1s step-end infinite; }
+  </style>
+
+  <!-- Outer Window Frame -->
+  <rect x="8" y="8" width="904" height="444" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Top Header / Toolbar -->
+  <path d="M8 22 C8 14.3 14.3 8 22 8 H898 C905.7 8 912 14.3 912 22 V52 H8 Z" fill="#161b22"/>
+  <line x1="8" y1="52" x2="912" y2="52" stroke="#30363d" stroke-width="1"/>
+
+  <!-- Traffic Lights -->
+  <circle cx="28" cy="30" r="5.5" fill="#ff5f56"/>
+  <circle cx="46" cy="30" r="5.5" fill="#ffbd2e"/>
+  <circle cx="64" cy="30" r="5.5" fill="#27c93f"/>
+
+  <!-- Tabs -->
+  <rect x="86" y="17" width="114" height="26" rx="6" fill="#0d1117" stroke="#4c8bf5" stroke-width="1.2"/>
+  <circle cx="99" cy="30" r="3.5" fill="#3fb950"/>
+  <text x="110" y="34" fill="#e6edf3" font-size="11.5" font-weight="600" class="font-ui">main (zsh)</text>
+
+  <rect x="206" y="17" width="102" height="26" rx="6" fill="#21262d" stroke="#30363d" stroke-width="1"/>
+  <circle cx="218" cy="30" r="3.5" fill="#3fb950"/>
+  <text x="228" y="34" fill="#8b949e" font-size="11.5" class="font-ui">dev-server</text>
+
+  <rect x="314" y="17" width="26" height="26" rx="6" fill="transparent" stroke="#30363d" stroke-width="1"/>
+  <text x="323" y="34" fill="#e6edf3" font-size="13" class="font-ui">+</text>
+
+  <!-- Right Controls -->
+  <rect x="434" y="19" width="34" height="22" rx="11" fill="rgba(46,160,67,0.16)" stroke="rgba(46,160,67,0.45)"/>
+  <text x="442" y="34" fill="#3fb950" font-size="10.5" font-weight="700" class="font-ui">WS</text>
+
+  <g class="s1-priv">
+    <rect x="350" y="19" width="78" height="22" rx="11" fill="rgba(210,153,34,0.22)" stroke="rgba(210,153,34,0.55)"/>
+    <text x="359" y="33.5" fill="#e3b341" font-size="10" font-weight="700" class="font-ui">Private</text>
+  </g>
+
+  <rect x="474" y="17" width="58" height="26" rx="6" fill="transparent" stroke="#30363d"/>
+  <text x="485" y="34" fill="#e6edf3" font-size="11" class="font-ui">Shared</text>
+
+  <rect x="538" y="17" width="74" height="26" rx="6" class="s3-bf-btn"/>
+  <text x="548" y="34" fill="#e6edf3" font-size="11" class="font-ui">Blindfold</text>
+
+  <rect x="618" y="17" width="70" height="26" rx="6" fill="transparent" stroke="#30363d"/>
+  <text x="627" y="34" fill="#e6edf3" font-size="11" class="font-ui">Comment</text>
+
+  <rect x="694" y="17" width="66" height="26" rx="6" fill="transparent" stroke="#30363d"/>
+  <text x="703" y="34" fill="#e6edf3" font-size="11" class="font-ui">Ask /btw</text>
+
+  <rect x="766" y="17" width="136" height="26" rx="6" fill="rgba(56,139,253,0.2)" stroke="rgba(56,139,253,0.48)"/>
+  <text x="777" y="34" fill="#79c0ff" font-size="11" font-weight="600" class="font-ui">Done - Resume Agent</text>
+
+  <!-- ==================== SCENE 1: PRIVATE SUDO HANDOFF ==================== -->
+  <g class="scene-1">
+    <!-- Amber ECHO-off Banner -->
+    <g class="s1-amber">
+      <rect x="8" y="52" width="904" height="36" fill="rgba(210,153,34,0.16)"/>
+      <line x1="8" y1="88" x2="912" y2="88" stroke="rgba(210,153,34,0.4)"/>
+      <text x="24" y="74" fill="#e3b341" font-size="12" font-weight="600" class="font-ui">
+        Private input mode (slave termios: ICANON=1, ECHO=0) - Keystrokes hidden from agent
+      </text>
+      <rect x="758" y="58" width="140" height="24" rx="5" fill="rgba(56,139,253,0.22)" stroke="rgba(56,139,253,0.5)"/>
+      <text x="768" y="74" fill="#79c0ff" font-size="11" font-weight="600" class="font-ui">Done - Resume Agent</text>
+    </g>
+
+    <!-- Green Input Received Banner -->
+    <g class="s1-green">
+      <rect x="8" y="52" width="904" height="36" fill="rgba(46,160,67,0.16)"/>
+      <line x1="8" y1="88" x2="912" y2="88" stroke="rgba(46,160,67,0.45)"/>
+      <text x="24" y="74" fill="#3fb950" font-size="12" font-weight="600" class="font-ui">
+        Input received (ECHO restored) - Click 'Done - Resume Agent' when ready
+      </text>
+      <rect x="758" y="58" width="140" height="24" rx="5" fill="rgba(46,160,67,0.24)" stroke="#3fb950"/>
+      <text x="768" y="74" fill="#56d364" font-size="11" font-weight="600" class="font-ui">Done - Resume Agent</text>
+    </g>
+
+    <!-- Terminal Body -->
+    <text x="24" y="114" fill="#79c0ff" font-size="11.5" font-weight="600" class="font-ui">SCENE 1 / 3  ·  OS-LEVEL PRIVATE SUDO HANDOFF</text>
+
+    <!-- Powerline Prompt -->
+    <rect x="24" y="132" width="126" height="22" rx="4" fill="#1f6feb"/>
+    <text x="34" y="147" fill="#ffffff" font-size="12" font-weight="600" class="font-mono">michaelcurtis</text>
+    <rect x="154" y="132" width="152" height="22" rx="4" fill="#238636"/>
+    <text x="164" y="147" fill="#ffffff" font-size="12" font-weight="600" class="font-mono">antigravity-terminal</text>
+
+    <text x="24" y="182" fill="#e6edf3" font-size="13.5" class="font-mono">$ sudo systemctl restart api-gateway</text>
+    <text x="24" y="210" fill="#e3b341" font-size="13.5" class="font-mono">[sudo] password for michaelcurtis: </text>
+    <text x="316" y="210" fill="#8b949e" font-size="13.5" class="font-mono s1-dots">[typing directly via WS - never sent to LLM]</text>
+    <rect x="304" y="197" width="8" height="16" fill="#58a6ff" class="cursor"/>
+
+    <!-- Agent Pause Callout Box -->
+    <rect x="24" y="248" width="872" height="118" rx="8" fill="#161b22" stroke="#30363d"/>
+    <text x="42" y="274" fill="#79c0ff" font-size="12" font-weight="600" class="font-ui">What the Agent Receives from terminal_exec():</text>
+    <text x="42" y="298" fill="#e3b341" font-size="12.5" class="font-mono">{ "status": "awaiting_user", "echoDisabled": true, "awaitingUser": true }</text>
+    <text x="42" y="322" fill="#8b949e" font-size="12" class="font-ui">Agent writes are paused automatically. User keystrokes flow strictly over the authenticated</text>
+    <text x="42" y="342" fill="#8b949e" font-size="12" class="font-ui">localhost WebSocket (or app_pty_write) and never enter chat history or model context.</text>
+  </g>
+
+  <!-- ==================== SCENE 2: /BTW + TERMINAL_SUGGEST ==================== -->
+  <g class="scene-2">
+    <!-- Suggested Command Banner -->
+    <g class="s2-suggest">
+      <rect x="8" y="52" width="904" height="40" fill="rgba(56,139,253,0.14)"/>
+      <line x1="8" y1="92" x2="912" y2="92" stroke="rgba(56,139,253,0.4)"/>
+      <rect x="22" y="60" width="248" height="24" rx="4" fill="#0d1117" stroke="#30363d"/>
+      <text x="30" y="76" fill="#79c0ff" font-size="12" font-weight="600" class="font-mono">lsof -iTCP:8080 -sTCP:LISTEN</text>
+      <text x="280" y="76" fill="#9ba3b0" font-size="11.5" class="font-ui">- Lists processes listening on port 8080</text>
+
+      <rect x="662" y="60" width="66" height="24" rx="5" fill="rgba(46,160,67,0.22)" class="s2-run-btn"/>
+      <text x="676" y="76" fill="#56d364" font-size="11" font-weight="700" class="font-ui">Run</text>
+
+      <rect x="734" y="60" width="72" height="24" rx="5" fill="rgba(56,139,253,0.2)" stroke="rgba(56,139,253,0.45)"/>
+      <text x="748" y="76" fill="#79c0ff" font-size="11" font-weight="600" class="font-ui">Insert</text>
+
+      <rect x="812" y="60" width="84" height="24" rx="5" fill="transparent" stroke="#30363d"/>
+      <text x="828" y="76" fill="#8b949e" font-size="11" class="font-ui">Dismiss</text>
+    </g>
+
+    <text x="24" y="118" fill="#79c0ff" font-size="11.5" font-weight="600" class="font-ui">SCENE 2 / 3  ·  INLINE /BTW QUICK-ASK + ONE-CLICK TERMINAL_SUGGEST</text>
+
+    <rect x="24" y="136" width="126" height="22" rx="4" fill="#1f6feb"/>
+    <text x="34" y="151" fill="#ffffff" font-size="12" font-weight="600" class="font-mono">michaelcurtis</text>
+    <rect x="154" y="136" width="152" height="22" rx="4" fill="#238636"/>
+    <text x="164" y="151" fill="#ffffff" font-size="12" font-weight="600" class="font-mono">antigravity-terminal</text>
+
+    <g class="s2-out">
+      <text x="24" y="186" fill="#e6edf3" font-size="13.5" class="font-mono">$ lsof -iTCP:8080 -sTCP:LISTEN</text>
+      <text x="24" y="214" fill="#8b949e" font-size="12.5" class="font-mono">COMMAND   PID   USER   FD   TYPE DEVICE SIZE/OFF NODE NAME</text>
+      <text x="24" y="236" fill="#56d364" font-size="12.5" class="font-mono">node    48210 michael  23u  IPv6 0x91a4      0t0  TCP *:8080 (LISTEN)</text>
+    </g>
+
+    <!-- Bottom /btw Quick-Ask Bar -->
+    <g class="s2-btw">
+      <rect x="8" y="388" width="904" height="44" fill="#161b22"/>
+      <line x1="8" y1="388" x2="912" y2="388" stroke="#30363d"/>
+      <rect x="20" y="396" width="760" height="28" rx="6" fill="#0d1117" stroke="#4c8bf5" stroke-width="1.2"/>
+      <text x="32" y="414" fill="#79c0ff" font-size="12" font-weight="600" class="font-mono">/btw</text>
+      <text x="72" y="414" fill="#e6edf3" font-size="12" class="font-ui">what command finds what's holding port 8080? (main thread stays synced)</text>
+      <rect x="788" y="396" width="108" height="28" rx="6" fill="rgba(56,139,253,0.22)" stroke="rgba(56,139,253,0.5)"/>
+      <text x="807" y="414" fill="#79c0ff" font-size="11.5" font-weight="600" class="font-ui">Send /btw</text>
+    </g>
+  </g>
+
+  <!-- ==================== SCENE 3: TRUE BLINDFOLD + # NOTES ==================== -->
+  <g class="scene-3">
+    <text x="24" y="84" fill="#f85149" font-size="11.5" font-weight="600" class="font-ui">SCENE 3 / 3  ·  TRUE BLINDFOLD ISOLATION + # SELECTION COMMENTS</text>
+
+    <!-- Left Split: User's Real Screen -->
+    <rect x="24" y="100" width="430" height="270" rx="8" fill="#161b22" stroke="#30363d"/>
+    <text x="40" y="124" fill="#e6edf3" font-size="12" font-weight="600" class="font-ui">User Screen (xterm.js)</text>
+    <text x="40" y="152" fill="#e6edf3" font-size="12.5" class="font-mono">$ cat .env.production</text>
+    <rect x="36" y="164" width="380" height="22" rx="3" fill="rgba(88,166,255,0.22)"/>
+    <text x="40" y="180" fill="#79c0ff" font-size="12.5" class="font-mono">API_SECRET=sk_live_9821_redacted_example</text>
+    <text x="40" y="204" fill="#e6edf3" font-size="12.5" class="font-mono">PORT=8080</text>
+
+    <g class="s3-cmt">
+      <text x="40" y="242" fill="#39c5cf" font-size="12.5" class="font-mono"># Check port 8080 conflict before deploy</text>
+      <text x="40" y="262" fill="#39c5cf" font-size="12.5" class="font-mono"># Rotate staging key after testing</text>
+    </g>
+
+    <g class="s3-saved">
+      <rect x="40" y="324" width="278" height="26" rx="5" fill="rgba(46,160,67,0.18)" stroke="rgba(46,160,67,0.45)"/>
+      <text x="52" y="341" fill="#3fb950" font-size="11.5" font-weight="600" class="font-ui">Saved # note -&gt; terminal-notes.md</text>
+    </g>
+
+    <!-- Right Split: Agent's Isolated vt100 Screen -->
+    <rect x="470" y="100" width="426" height="270" rx="8" fill="#161b22" stroke="#f85149" stroke-opacity="0.6"/>
+    <text x="486" y="124" fill="#ff7b72" font-size="12" font-weight="600" class="font-ui">Agent View (vt100 Buffer)</text>
+    <text x="486" y="156" fill="#8b949e" font-size="12" class="font-mono">[... output hidden during privacy blindfold ...]</text>
+    <text x="486" y="192" fill="#8b949e" font-size="11.5" class="font-ui">Even after Blindfold is toggled OFF (without `clear`),</text>
+    <text x="486" y="212" fill="#8b949e" font-size="11.5" class="font-ui">API_SECRET never touched the agent's vt100 parser</text>
+    <text x="486" y="232" fill="#8b949e" font-size="11.5" class="font-ui">and cannot be read retroactively via terminal_read.</text>
+
+    <rect x="486" y="268" width="394" height="82" rx="6" fill="#0d1117" stroke="#30363d"/>
+    <text x="500" y="292" fill="#79c0ff" font-size="11.5" font-weight="600" class="font-ui">terminal_notes() reads saved annotations:</text>
+    <text x="500" y="314" fill="#39c5cf" font-size="11.5" class="font-mono">## [2026-12-16T17:02:58Z] term-1</text>
+    <text x="500" y="334" fill="#e6edf3" font-size="11.5" class="font-mono"># Check port 8080 conflict before deploy</text>
+  </g>
+
+  <!-- Bottom Timeline Progress Bar -->
+  <rect x="20" y="440" width="880" height="4" rx="2" fill="#21262d"/>
+  <rect x="20" y="440" width="0" height="4" rx="2" fill="#58a6ff" class="prog"/>
+</svg>
